@@ -3,14 +3,32 @@ import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
 import { common, createLowlight } from "lowlight";
-const API = "http://localhost:4000";
+//const API = "http://localhost:4000";
+
+// App calls this so a 401 anywhere sends you back to the login screen
+let handleUnauthorized = () => {};
+function setUnauthorizedHandler(fn) {
+  handleUnauthorized = fn;
+}
 
 async function api(path, options = {}) {
-  const res = await fetch(`${API}${path}`, {
+  const res = await fetch(path, {
     headers: { "Content-Type": "application/json" },
+    credentials: "include",
     ...options,
   });
-  if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+
+  if (!res.ok) {
+    let message = `Request failed: ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body.error) message = body.error;
+    } catch {
+      // response had no JSON body
+    }
+    if (res.status === 401 && !path.startsWith("/auth/")) handleUnauthorized();
+    throw new Error(message);
+  }
   return res.status === 204 ? null : res.json();
 }
 
@@ -382,7 +400,7 @@ function NoteEditor({ note, onSave }) {
   );
 }
 
-export default function App() {
+function Notes({ user, onLogout }) {
   const [nodes, setNodes] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
 
@@ -463,6 +481,24 @@ export default function App() {
           <button onClick={() => create("folder")}>New folder</button>
           <button onClick={() => create("note")}>New file</button>
         </div>
+        <div
+          style={{
+            padding: "0 8px 8px",
+            fontSize: 12,
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 8,
+          }}
+        >
+          <span
+            title={user.email}
+            style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+          >
+            {user.email}
+          </span>
+          <button onClick={onLogout}>Log out</button>
+        </div>
         {tree.map((node) => (
           <TreeItem
             key={node.id}
@@ -484,5 +520,92 @@ export default function App() {
         )}
       </main>
     </div>
+    
   );
+}
+function AuthScreen({ onAuthed }) {
+  const [mode, setMode] = useState("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e) {
+    e.preventDefault();
+    setError("");
+    setBusy(true);
+    try {
+      const user = await api(`/auth/${mode}`, {
+        method: "POST",
+        body: JSON.stringify({ email, password }),
+      });
+      onAuthed(user);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ maxWidth: 320, margin: "15vh auto", padding: 16 }}>
+      <h2>{mode === "login" ? "Log in" : "Create account"}</h2>
+      <form onSubmit={submit} style={{ display: "grid", gap: 8 }}>
+        <input
+          type="email"
+          placeholder="Email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          autoComplete="email"
+          required
+        />
+        <input
+          type="password"
+          placeholder="Password (8+ characters)"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          autoComplete={mode === "login" ? "current-password" : "new-password"}
+          required
+        />
+        <button type="submit" disabled={busy}>
+          {busy ? "Please wait..." : mode === "login" ? "Log in" : "Sign up"}
+        </button>
+      </form>
+      {error && <p style={{ color: "crimson" }}>{error}</p>}
+      <p>
+        {mode === "login" ? "New here? " : "Already have an account? "}
+        <button
+          onClick={() => {
+            setMode(mode === "login" ? "signup" : "login");
+            setError("");
+          }}
+        >
+          {mode === "login" ? "Create an account" : "Log in instead"}
+        </button>
+      </p>
+    </div>
+  );
+}
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [checking, setChecking] = useState(true);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => setUser(null));
+    // The cookie is invisible to JavaScript, so we ask the server who we are
+    api("/auth/me")
+      .then(setUser)
+      .catch(() => setUser(null))
+      .finally(() => setChecking(false));
+  }, []);
+
+  async function logout() {
+    await api("/auth/logout", { method: "POST" });
+    setUser(null);
+  }
+
+  if (checking) return <p style={{ padding: 24 }}>Loading...</p>;
+  if (!user) return <AuthScreen onAuthed={setUser} />;
+  return <Notes user={user} onLogout={logout} />;
 }

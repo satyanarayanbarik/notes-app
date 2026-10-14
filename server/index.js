@@ -1,27 +1,41 @@
-import cookieParser from "cookie-parser";
-import authRouter from "./auth.js";
 import express from "express";
 import cors from "cors";
+import cookieParser from "cookie-parser";
 import "dotenv/config";
 import { db } from "./src/prisma/db.ts";
+import authRouter, { requireAuth } from "./auth.js";
 
 const app = express();
-app.use(cors());
+app.use(cors({ origin: "http://localhost:5173", credentials: true }));
 app.use(express.json({ limit: "2mb" }));
 app.use(cookieParser());
-app.use("/auth", authRouter);
 
-const TEMP_USER_ID = "demo-user"; // placeholder until we add auth
 const nodes = db.orm.public.Node;
 
 app.get("/health", (req, res) => {
   res.json({ status: "ok" });
 });
 
+app.use("/auth", authRouter);
+
+// Everything under /nodes now requires a valid login cookie
+app.use("/nodes", requireAuth);
+
+// Is candidateId the same node as nodeId, or somewhere inside it?
+async function isSelfOrDescendant(nodeId, candidateId) {
+  let currentId = candidateId;
+  while (currentId) {
+    if (currentId === nodeId) return true;
+    const current = await nodes.where({ id: currentId }).first();
+    currentId = current ? current.parentId : null;
+  }
+  return false;
+}
+
 // List all of this user's folders and notes
 app.get("/nodes", async (req, res) => {
   try {
-    const rows = await nodes.where({ userId: TEMP_USER_ID }).all();
+    const rows = await nodes.where({ userId: req.userId }).all();
     res.json(rows);
   } catch (err) {
     console.error(err);
@@ -40,8 +54,16 @@ app.post("/nodes", async (req, res) => {
   }
 
   try {
+    // The parent must be one of this user's own folders
+    if (parentId) {
+      const parent = await nodes.where({ id: parentId, userId: req.userId }).first();
+      if (!parent || parent.type !== "folder") {
+        return res.status(400).json({ error: "Parent must be one of your folders" });
+      }
+    }
+
     const created = await nodes.create({
-      userId: TEMP_USER_ID,
+      userId: req.userId,
       parentId,
       type,
       name,
@@ -53,26 +75,14 @@ app.post("/nodes", async (req, res) => {
   }
 });
 
-// Is candidateId the same node as nodeId, or somewhere inside it?
-async function isSelfOrDescendant(nodeId, candidateId) {
-  let currentId = candidateId;
-  while (currentId) {
-    if (currentId === nodeId) return true;
-    const current = await nodes.where({ id: currentId }).first();
-    currentId = current ? current.parentId : null;
-  }
-  return false;
-}
-
 // Rename, edit content, reorder, or move a node
 app.patch("/nodes/:id", async (req, res) => {
   const { id } = req.params;
 
   try {
-    const existing = await nodes.where({ id, userId: TEMP_USER_ID }).first();
+    const existing = await nodes.where({ id, userId: req.userId }).first();
     if (!existing) return res.status(404).json({ error: "Node not found" });
 
-    // Only update the fields the client actually sent
     const data = {};
     for (const field of ["name", "content", "position", "parentId"]) {
       if (req.body[field] !== undefined) data[field] = req.body[field];
@@ -81,11 +91,10 @@ app.patch("/nodes/:id", async (req, res) => {
       return res.status(400).json({ error: "Nothing to update" });
     }
 
-    // Validate a move
     if (data.parentId) {
-      const newParent = await nodes.where({ id: data.parentId, userId: TEMP_USER_ID }).first();
+      const newParent = await nodes.where({ id: data.parentId, userId: req.userId }).first();
       if (!newParent || newParent.type !== "folder") {
-        return res.status(400).json({ error: "New parent must be an existing folder" });
+        return res.status(400).json({ error: "New parent must be one of your folders" });
       }
       if (await isSelfOrDescendant(id, data.parentId)) {
         return res.status(400).json({ error: "Cannot move a folder into itself or its own subfolder" });
@@ -105,7 +114,7 @@ app.delete("/nodes/:id", async (req, res) => {
   const { id } = req.params;
 
   try {
-    const existing = await nodes.where({ id, userId: TEMP_USER_ID }).first();
+    const existing = await nodes.where({ id, userId: req.userId }).first();
     if (!existing) return res.status(404).json({ error: "Node not found" });
 
     await nodes.where({ id }).delete();
