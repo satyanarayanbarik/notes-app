@@ -7,6 +7,7 @@ export default defineConfig({
     proxy: {
       '/auth': 'http://localhost:4000',
       '/nodes': 'http://localhost:4000',
+      '/uploads': 'http://localhost:4000',
     },
   },
 })

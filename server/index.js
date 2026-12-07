@@ -1,4 +1,5 @@
 import express from "express";
+import uploadsRouter from "./uploads.js";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import "dotenv/config";
@@ -17,6 +18,7 @@ app.get("/health", (req, res) => {
 });
 
 app.use("/auth", authRouter);
+app.use("/uploads", uploadsRouter);
 
 // Everything under /nodes now requires a valid login cookie
 app.use("/nodes", requireAuth);
