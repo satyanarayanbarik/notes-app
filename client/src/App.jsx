@@ -3,6 +3,7 @@ import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
 import { common, createLowlight } from "lowlight";
+import ImageExtension from "@tiptap/extension-image";
 //const API = "http://localhost:4000";
 
 // App calls this so a 401 anywhere sends you back to the login screen
@@ -226,6 +227,49 @@ async function formatCode(code, language) {
   ]);
   return prettier.format(code, { parser: config.parser, plugins });
 }
+
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+// Sends the file to the server and returns the image's public URL
+async function uploadImage(file) {
+  if (!IMAGE_TYPES.includes(file.type)) {
+    throw new Error("Only PNG, JPEG, GIF or WebP images are allowed");
+  }
+  if (file.size > MAX_IMAGE_BYTES) {
+    throw new Error("Image must be 5 MB or smaller");
+  }
+
+  const body = new FormData();
+  body.append("image", file);
+
+  // No Content-Type header here: the browser sets it for file uploads
+  const res = await fetch("/uploads", {
+    method: "POST",
+    body,
+    credentials: "include",
+  });
+
+  if (!res.ok) {
+    if (res.status === 401) handleUnauthorized();
+    let message = "Upload failed";
+    try {
+      const data = await res.json();
+      if (data.error) message = data.error;
+    } catch {
+      // no JSON body
+    }
+    throw new Error(message);
+  }
+
+  const { url } = await res.json();
+  return url;
+}
+
+function imageFilesFrom(list) {
+  return Array.from(list ?? []).filter((f) => f.type.startsWith("image/"));
+}
+
 // Old notes saved as { text } get converted; new ones are stored as TipTap JSON
 function toDoc(content) {
   if (content?.type === "doc") return content;
@@ -275,17 +319,63 @@ function NoteEditor({ note, onSave }) {
     }
   }, [note.id]);
 
+  const fileInput = useRef(null);
+
+  function flash(message) {
+    setFormatMsg(message);
+    setTimeout(() => setFormatMsg(""), 3000);
+  }
+
+  // Upload, then insert the image at `pos` (or at the cursor if pos is null)
+  async function addImage(view, file, pos) {
+    setFormatMsg("Uploading image...");
+    try {
+      const url = await uploadImage(file);
+      const node = view.state.schema.nodes.image.create({ src: url });
+      const tr =
+        pos === null
+          ? view.state.tr.replaceSelectionWith(node)
+          : view.state.tr.insert(pos, node);
+      view.dispatch(tr);
+      flash("Image added");
+    } catch (err) {
+      flash(err.message);
+    }
+  }
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ codeBlock: false }),
-      CodeBlockLowlight.configure({ lowlight, enableTabIndentation: true }),],
+      CodeBlockLowlight.configure({ lowlight, enableTabIndentation: true }),
+      ImageExtension.configure({ allowBase64: false }),
+    ],
     content: toDoc(note.content),
-    shouldRerenderOnTransaction: true, // keeps toolbar buttons in sync
+    shouldRerenderOnTransaction: true,
     onUpdate: ({ editor }) => {
       pending.current = editor.getJSON();
       setStatus("unsaved");
       clearTimeout(timer.current);
-      timer.current = setTimeout(flush, 800); // save 0.8s after you stop typing
+      timer.current = setTimeout(flush, 800);
+    },
+    editorProps: {
+      handlePaste: (view, event) => {
+        const files = imageFilesFrom(event.clipboardData?.files);
+        if (!files.length) return false;
+        event.preventDefault();
+        files.forEach((file) => addImage(view, file, null));
+        return true;
+      },
+      handleDrop: (view, event, _slice, moved) => {
+        if (moved) return false;
+        const files = imageFilesFrom(event.dataTransfer?.files);
+        if (!files.length) return false;
+        event.preventDefault();
+        const where = view.posAtCoords({ left: event.clientX, top: event.clientY });
+        const pos = where
+          ? Math.min(where.pos, view.state.doc.content.size)
+          : null;
+        files.forEach((file) => addImage(view, file, pos));
+        return true;
+      },
     },
   });
 
@@ -300,6 +390,11 @@ function NoteEditor({ note, onSave }) {
   }, []);
 
   if (!editor) return null;
+  function onPickImage(e) {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // lets you pick the same file twice in a row
+    if (file) addImage(editor.view, file, null);
+  }
   async function formatCurrentBlock() {
   const { $from } = editor.state.selection;
   const node = $from.parent;
@@ -367,6 +462,19 @@ function NoteEditor({ note, onSave }) {
         {btn("List", editor.isActive("bulletList"), () =>
           editor.chain().focus().toggleBulletList().run()
         )}
+        <button
+          onClick={() => fileInput.current?.click()}
+          style={{ marginRight: 4 }}
+        >
+          Image
+        </button>
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/png,image/jpeg,image/gif,image/webp"
+          hidden
+          onChange={onPickImage}
+        />
         {btn("Code block", editor.isActive("codeBlock"), () =>
           editor.chain().focus().toggleCodeBlock().run()
         )}

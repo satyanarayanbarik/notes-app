@@ -54,3 +54,12 @@ body {
 .hljs-tag {
   color: #e06c75;
 }
+.ProseMirror img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.ProseMirror img.ProseMirror-selectednode {
+  outline: 2px solid #4a90e2;
+}
