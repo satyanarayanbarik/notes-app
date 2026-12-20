@@ -270,6 +270,14 @@ function imageFilesFrom(list) {
   return Array.from(list ?? []).filter((f) => f.type.startsWith("image/"));
 }
 
+// Fixes characters that copying from web pages, PDFs, and photos often breaks
+function cleanPastedText(text) {
+  return text
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u00A0\u202F]/g, " ");
+}
+
 // Old notes saved as { text } get converted; new ones are stored as TipTap JSON
 function toDoc(content) {
   if (content?.type === "doc") return content;
@@ -359,10 +367,25 @@ function NoteEditor({ note, onSave }) {
     editorProps: {
       handlePaste: (view, event) => {
         const files = imageFilesFrom(event.clipboardData?.files);
-        if (!files.length) return false;
-        event.preventDefault();
-        files.forEach((file) => addImage(view, file, null));
-        return true;
+        if (!files.length) {
+          // no image: handle as text below
+        } else {
+          event.preventDefault();
+          files.forEach((file) => addImage(view, file, null));
+          return true;
+        }
+
+        const inCodeBlock =
+            view.state.selection.$from.parent.type.name === "codeBlock";
+        const text = event.clipboardData?.getData("text/plain");
+
+        if (inCodeBlock && text) {
+          event.preventDefault();
+          view.dispatch(view.state.tr.insertText(cleanPastedText(text)));
+          return true;
+        }
+
+        return false;
       },
       handleDrop: (view, event, _slice, moved) => {
         if (moved) return false;
