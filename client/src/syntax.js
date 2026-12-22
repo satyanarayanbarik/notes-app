@@ -7,6 +7,9 @@ export const LANGUAGE_REGISTRY = {
     wasm: "/tree-sitter-typescript.wasm",
     bracketScan: true,
   },
+  python: {
+    wasm: "/tree-sitter-python.wasm",
+  },
 };
 
 let parserReady = null;
