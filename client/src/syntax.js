@@ -5,10 +5,21 @@ import { Parser, Language } from "web-tree-sitter";
 export const LANGUAGE_REGISTRY = {
   typescript: {
     wasm: "/tree-sitter-typescript.wasm",
-    bracketScan: true,
+    bracketScan: {
+      lineComments: ["//"],
+      blockComments: [["/*", "*/"]],
+      strings: ['"', "'", "`"],
+      multilineStrings: ["`"], // only template literals span lines
+    },
   },
   python: {
     wasm: "/tree-sitter-python.wasm",
+    bracketScan: {
+      lineComments: ["#"],
+      strings: ['"', "'"],
+      tripleQuotes: true, // """ and ''' strings can span lines
+    },
+    indentation: true,
   },
 };
 
@@ -42,7 +53,15 @@ const OPENERS = { "{": "}", "(": ")", "[": "]" };
 const CLOSERS = { "}": "{", ")": "(", "]": "[" };
 
 // Scans the text for unbalanced brackets, skipping strings and comments
-function checkBrackets(code) {
+function checkBrackets(code, rules) {
+  const {
+    lineComments = [],
+    blockComments = [],
+    strings = [],
+    tripleQuotes = false,
+    multilineStrings = [],
+  } = rules;
+
   const stack = [];
   const problems = [];
   let line = 1;
@@ -58,42 +77,42 @@ function checkBrackets(code) {
     }
     i++;
   };
+  const startsWith = (s) => code.startsWith(s, i);
+  const skip = (n) => {
+    for (let k = 0; k < n && i < code.length; k++) advance();
+  };
 
   while (i < code.length) {
     const ch = code[i];
-    const next = code[i + 1];
 
-    if (ch === "/" && next === "/") {
+    if (lineComments.some(startsWith)) {
       while (i < code.length && code[i] !== "\n") advance();
       continue;
     }
 
-    if (ch === "/" && next === "*") {
-      advance();
-      advance();
-      while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) advance();
-      if (i < code.length) {
-        advance();
-        advance();
-      }
+    const block = blockComments.find(([open]) => startsWith(open));
+    if (block) {
+      const [open, close] = block;
+      skip(open.length);
+      while (i < code.length && !startsWith(close)) advance();
+      skip(close.length);
       continue;
     }
 
-    if (ch === '"' || ch === "'" || ch === "`") {
-      const quote = ch;
-      advance();
+    if (strings.includes(ch)) {
+      const triple = tripleQuotes && startsWith(ch.repeat(3));
+      const quote = triple ? ch.repeat(3) : ch;
+      skip(quote.length);
       while (i < code.length) {
-        const c = code[i];
-        if (c === "\\") {
-          advance();
-          if (i < code.length) advance();
+        if (code[i] === "\\") {
+          skip(2);
           continue;
         }
-        if (c === quote) break;
-        if (c === "\n" && quote !== "`") break;
+        if (startsWith(quote)) break;
+        if (code[i] === "\n" && !triple && !multilineStrings.includes(ch)) break;
         advance();
       }
-      if (code[i] === quote) advance();
+      if (startsWith(quote)) skip(quote.length);
       continue;
     }
 
@@ -101,17 +120,12 @@ function checkBrackets(code) {
       stack.push({ char: ch, line, column, from: i });
     } else if (CLOSERS[ch]) {
       const top = stack[stack.length - 1];
-
       if (!top) {
-        // Extra closer with nothing open: note it and keep scanning,
-        // since it doesn't confuse anything that comes after it
         problems.push({
           line, column, from: i, to: i + 1,
           message: `Unexpected ${ch} with no matching ${CLOSERS[ch]}`,
         });
       } else if (top.char !== CLOSERS[ch]) {
-        // A true mismatch: report the bracket left open and stop,
-        // since everything after it is a result of the same mistake
         return [
           ...problems,
           {
@@ -141,6 +155,158 @@ function checkBrackets(code) {
 
   return problems;
 }
+function indentWidth(indent) {
+  let w = 0;
+  for (const ch of indent) w = ch === "\t" ? (Math.floor(w / 8) + 1) * 8 : w + 1;
+  return w;
+}
+
+// Reads the code line by line and records what the indentation check needs
+function scanPythonLines(code) {
+  const lines = [];
+  let depth = 0; // open brackets
+  let triple = null; // open triple-quoted string, if any
+  let backslash = false; // previous line ended with \
+  let prevCode = null; // last physical line that had code
+  let pos = 0;
+  let lineNo = 0;
+
+  while (pos <= code.length) {
+    lineNo++;
+    let eol = code.indexOf("\n", pos);
+    if (eol === -1) eol = code.length;
+    const end = eol > pos && code[eol - 1] === "\r" ? eol - 1 : eol;
+
+    const continuation = depth > 0 || triple !== null || backslash;
+    backslash = false;
+
+    let j = pos;
+    while (j < end && (code[j] === " " || code[j] === "\t")) j++;
+    const indent = code.slice(pos, j);
+    let hasCode = false;
+    let lastCode = "";
+
+    while (j < end) {
+      const c = code[j];
+
+      if (triple !== null) {
+        if (c === "\\") {
+          j += 2;
+          continue;
+        }
+        if (code.startsWith(triple, j)) {
+          j += 3;
+          triple = null;
+          continue;
+        }
+        j++;
+        continue;
+      }
+
+      if (c === "#") break;
+
+      if (c === '"' || c === "'") {
+        hasCode = true;
+        lastCode = c;
+        const t = c.repeat(3);
+        if (code.startsWith(t, j)) {
+          triple = t;
+          j += 3;
+          continue;
+        }
+        j++;
+        while (j < end && code[j] !== c) {
+          if (code[j] === "\\") j++;
+          j++;
+        }
+        j++;
+        continue;
+      }
+
+      if (OPENERS[c]) depth++;
+      else if (CLOSERS[c] && depth > 0) depth--;
+
+      if (c === "\\" && j === end - 1) backslash = true;
+      else if (c !== " " && c !== "\t") {
+        hasCode = true;
+        lastCode = c;
+      }
+      j++;
+    }
+
+    const info = {
+      line: lineNo,
+      start: pos,
+      indent,
+      width: indentWidth(indent),
+      mixed: indent.includes(" ") && indent.includes("\t"),
+      continuation,
+      hasCode,
+      endsWithColon: hasCode && lastCode === ":" && depth === 0,
+      afterColon: !continuation && prevCode ? prevCode.endsWithColon : false,
+      colonLine: prevCode ? prevCode.line : 0,
+    };
+    lines.push(info);
+    if (hasCode) prevCode = info;
+
+    pos = eol + 1;
+    if (eol >= code.length) break;
+  }
+  return lines;
+}
+
+function indentProblem(l, message) {
+  const hasIndent = l.indent.length > 0;
+  return {
+    line: l.line,
+    column: 1,
+    from: l.start,
+    to: hasIndent ? l.start + l.indent.length : l.start + 1,
+    message,
+  };
+}
+
+// Reports the first indentation problem, since later ones usually follow from it
+function checkIndentation(code) {
+  const logical = scanPythonLines(code).filter((l) => !l.continuation && l.hasCode);
+  if (!logical.length) return [];
+
+  // The first line sets the starting level, so pasted fragments are not flagged
+  const stack = [logical[0].width];
+
+  for (let n = 0; n < logical.length; n++) {
+    const cur = logical[n];
+
+    if (cur.mixed) {
+      return [indentProblem(cur, "Mixed tabs and spaces in the indentation (Python may reject this)")];
+    }
+    if (n === 0) continue;
+
+    const top = stack[stack.length - 1];
+
+    if (cur.afterColon) {
+      if (cur.width > top) {
+        stack.push(cur.width);
+      } else {
+        return [indentProblem(cur, `Expected an indented block after the ':' on line ${cur.colonLine}`)];
+      }
+    } else if (cur.width > top) {
+      return [indentProblem(cur, "Unexpected indent")];
+    } else if (cur.width < top) {
+      if (cur.width < stack[0]) {
+        // A fragment that started deeper than where it ends
+        stack.length = 0;
+        stack.push(cur.width);
+      } else {
+        while (stack.length && stack[stack.length - 1] > cur.width) stack.pop();
+        if (stack[stack.length - 1] !== cur.width) {
+          return [indentProblem(cur, "Indentation doesn't match any outer block")];
+        }
+      }
+    }
+  }
+  return [];
+}
 // Returns a list of { line, column, message } for the code, or null if the language has no checker
 export async function checkSyntax(code, language) {
   const entry = LANGUAGE_REGISTRY[language];
@@ -148,8 +314,12 @@ export async function checkSyntax(code, language) {
   if (!entry || !parser) return null;
 
   if (entry.bracketScan) {
-    const bracketProblems = checkBrackets(code);
+    const bracketProblems = checkBrackets(code, entry.bracketScan);
     if (bracketProblems.length) return bracketProblems;
+  }
+  if (entry.indentation) {
+    const indentProblems = checkIndentation(code);
+    if (indentProblems.length) return indentProblems;
   }
 
   const tree = parser.parse(code);
