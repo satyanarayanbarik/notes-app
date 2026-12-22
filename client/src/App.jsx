@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { checkSyntax } from "./syntax";
+import { SyntaxMarks, applySyntaxMarks } from "./syntaxMarks";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
@@ -350,12 +352,46 @@ function NoteEditor({ note, onSave }) {
       flash(err.message);
     }
   }
+  const [syntaxErrors, setSyntaxErrors] = useState([]);
+  const syntaxTimer = useRef(null);
+
+  // Checks the code block the cursor is in, after the user pauses typing
+  function runSyntaxCheck(editorInstance) {
+    clearTimeout(syntaxTimer.current);
+    syntaxTimer.current = setTimeout(async () => {
+      if (editorInstance.isDestroyed) return;
+      const doc = editorInstance.state.doc;
+
+      const blocks = [];
+      doc.descendants((node, pos) => {
+        if (node.type.name === "codeBlock") {
+          blocks.push({ pos, language: node.attrs.language, code: node.textContent });
+          return false;
+        }
+      });
+
+      const results = await Promise.all(
+        blocks.map(async (b) => ({
+          ...b,
+          errors: b.language
+            ? (await checkSyntax(b.code, b.language).catch(() => null)) ?? []
+            : [],
+        }))
+      );
+
+      // If the note changed while checking, a newer check is already queued
+      if (editorInstance.isDestroyed || editorInstance.state.doc !== doc) return;
+      setSyntaxErrors(applySyntaxMarks(editorInstance, results));
+    }, 600);
+  }
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ codeBlock: false }),
       CodeBlockLowlight.configure({ lowlight, enableTabIndentation: true }),
       ImageExtension.configure({ allowBase64: false }),
+      SyntaxMarks,
     ],
+    onCreate: ({ editor }) => runSyntaxCheck(editor),
     content: toDoc(note.content),
     shouldRerenderOnTransaction: true,
     onUpdate: ({ editor }) => {
@@ -363,6 +399,7 @@ function NoteEditor({ note, onSave }) {
       setStatus("unsaved");
       clearTimeout(timer.current);
       timer.current = setTimeout(flush, 800);
+      runSyntaxCheck(editor);
     },
     editorProps: {
       handlePaste: (view, event) => {
@@ -527,6 +564,18 @@ function NoteEditor({ note, onSave }) {
       </div>
 
       <EditorContent editor={editor} />
+      {syntaxErrors.length > 0 && (
+        <div style={{ marginTop: 12, color: "crimson" }}>
+          <strong>{syntaxErrors.length} syntax issue(s):</strong>
+          <ul>
+            {syntaxErrors.map((e, i) => (
+              <li key={i}>
+                Block {e.block}, line {e.line}: {e.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

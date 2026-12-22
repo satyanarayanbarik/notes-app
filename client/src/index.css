@@ -63,3 +63,8 @@ body {
 .ProseMirror img.ProseMirror-selectednode {
   outline: 2px solid #4a90e2;
 }
+.syntax-error {
+  text-decoration: underline wavy crimson;
+  text-underline-offset: 3px;
+  cursor: help;
+}
