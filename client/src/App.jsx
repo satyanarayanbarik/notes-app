@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { checkSyntax } from "./syntax";
+import { downloadMarkdown } from "./toMarkdown";
 import { SyntaxMarks, applySyntaxMarks } from "./syntaxMarks";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -576,6 +577,12 @@ function NoteEditor({ note, onSave }) {
           </button>
           </>
         )}
+        <button
+          onClick={() => downloadMarkdown(note, editor.getJSON())}
+          style={{ marginLeft: 4 }}
+        >
+          Download
+        </button>
       </div>
 
       <EditorContent editor={editor} />
@@ -678,6 +685,7 @@ function Notes({ user, onLogout }) {
           <button onClick={() => create("folder")}>New folder</button>
           <button onClick={() => create("note")}>New file</button>
         </div>
+        
         <div
           style={{
             padding: "0 8px 8px",
@@ -696,6 +704,7 @@ function Notes({ user, onLogout }) {
           </span>
           <button onClick={onLogout}>Log out</button>
         </div>
+        
         <div style={{ padding: "0 8px 8px" }}>
           <input
             type="search"
@@ -706,6 +715,7 @@ function Notes({ user, onLogout }) {
             style={{ width: "100%", boxSizing: "border-box" }}
           />
         </div>
+        
         {visibleTree.map((node) => (
         <TreeItem
           key={node.id}
@@ -730,6 +740,7 @@ function Notes({ user, onLogout }) {
           <p style={{ padding: 24 }}>Select a note to start writing.</p>
         )}
       </main>
+      
     </div>
     
   );
