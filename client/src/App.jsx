@@ -39,6 +39,19 @@ function parseDate(value) {
   return new Date(value.replace(" ", "T").replace(/\+00$/, "Z"));
 }
 
+// Keeps a node if its name matches or something inside it does.
+// A matching folder keeps all of its contents.
+function filterTree(nodes, query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return nodes;
+  const walk = (list) =>
+    list.flatMap((n) => {
+      if (n.name.toLowerCase().includes(q)) return [n];
+      const kids = walk(n.children);
+      return kids.length ? [{ ...n, children: kids }] : [];
+    });
+  return walk(nodes);
+}
 function buildTree(flat) {
   const byId = new Map(flat.map((n) => [n.id, { ...n, children: [] }]));
   const roots = [];
@@ -66,13 +79,14 @@ const iconButton = {
   color: "inherit",
 };
 
-function TreeItem({ node, depth, selectedId, onSelect, onRename, onDelete }) {
+function TreeItem({ node, depth, selectedId, onSelect, onRename, onDelete, forceOpen }) {
   const [open, setOpen] = useState(true);
   const [hover, setHover] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(node.name);
   const cancelled = useRef(false);
   const isFolder = node.type === "folder";
+  const isOpen = forceOpen || open;
 
   function startEdit() {
     setDraft(node.name);
@@ -88,7 +102,7 @@ function TreeItem({ node, depth, selectedId, onSelect, onRename, onDelete }) {
     cancelled.current = false;
   }
 
-  const icon = isFolder ? (open ? "▾ 📁" : "▸ 📁") : "📄";
+  const icon = isFolder ? (isOpen ? "▾ 📁" : "▸ 📁") : "📄";
 
   return (
     <div>
@@ -164,7 +178,7 @@ function TreeItem({ node, depth, selectedId, onSelect, onRename, onDelete }) {
       </div>
 
       {isFolder &&
-        open &&
+        isOpen &&
         node.children.map((child) => (
           <TreeItem
             key={child.id}
@@ -174,6 +188,7 @@ function TreeItem({ node, depth, selectedId, onSelect, onRename, onDelete }) {
             onSelect={onSelect}
             onRename={onRename}
             onDelete={onDelete}
+            forceOpen={forceOpen}
           />
         ))}
     </div>
@@ -581,6 +596,7 @@ function NoteEditor({ note, onSave }) {
 }
 
 function Notes({ user, onLogout }) {
+  const [query, setQuery] = useState("");
   const [nodes, setNodes] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
 
@@ -593,6 +609,7 @@ function Notes({ user, onLogout }) {
   }, [load]);
 
   const tree = useMemo(() => buildTree(nodes), [nodes]);
+  const visibleTree = useMemo(() => filterTree(tree, query), [tree, query]);
   const selected = nodes.find((n) => n.id === selectedId) || null;
   const openNote = selected?.type === "note" ? selected : null;
 
@@ -679,17 +696,31 @@ function Notes({ user, onLogout }) {
           </span>
           <button onClick={onLogout}>Log out</button>
         </div>
-        {tree.map((node) => (
-          <TreeItem
-            key={node.id}
-            node={node}
-            depth={0}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
-            onRename={renameNode}
-            onDelete={deleteNode}
+        <div style={{ padding: "0 8px 8px" }}>
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+            placeholder="Search notes..."
+            style={{ width: "100%", boxSizing: "border-box" }}
           />
-        ))}
+        </div>
+        {visibleTree.map((node) => (
+        <TreeItem
+          key={node.id}
+          node={node}
+          depth={0}
+          selectedId={selectedId}
+          onSelect={setSelectedId}
+          onRename={renameNode}
+          onDelete={deleteNode}
+          forceOpen={query.trim() !== ""}
+        />
+      ))}
+      {query.trim() && visibleTree.length === 0 && (
+        <p style={{ padding: "8px 12px", fontSize: 13 }}>No matches</p>
+      )}
       </aside>
 
       <main style={{ flex: 1, overflow: "auto" }}>
