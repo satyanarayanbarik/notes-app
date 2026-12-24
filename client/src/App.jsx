@@ -578,7 +578,19 @@ function NoteEditor({ note, onSave }) {
           </>
         )}
         <button
-          onClick={() => downloadMarkdown(note, editor.getJSON())}
+          onClick={async () => {
+            setFormatMsg("Preparing download...");
+            try {
+              const failed = await downloadMarkdown(note, editor.getJSON());
+              setFormatMsg(
+                failed ? `Downloaded, but ${failed} image(s) are still online links` : "Downloaded"
+              );
+            } catch (err) {
+              console.error(err);
+              setFormatMsg("Download failed");
+            }
+            setTimeout(() => setFormatMsg(""), 4000);
+          }}
           style={{ marginLeft: 4 }}
         >
           Download

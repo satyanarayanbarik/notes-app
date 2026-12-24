@@ -131,12 +131,59 @@ export function noteToMarkdown(note, doc) {
 export const safeFileName = (name) =>
   name.replace(/[/\\:*?"<>|]/g, "-").replace(/^\.+/, "").trim() || "Untitled";
 
-export function downloadMarkdown(note, doc) {
-  const blob = new Blob([noteToMarkdown(note, doc)], { type: "text/markdown;charset=utf-8" });
+function collectImages(node, found = []) {
+  if (node.type === "image") found.push(node);
+  (node.content || []).forEach((child) => collectImages(child, found));
+  return found;
+}
+
+function saveFile(blob, fileName) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `${safeFileName(note.name)}.md`;
+  link.download = fileName;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Returns how many images could not be fetched
+export async function downloadMarkdown(note, doc) {
+  const copy = structuredClone(doc); // links get rewritten, so leave the note alone
+  const images = collectImages(copy);
+  const sources = [...new Set(images.map((img) => img.attrs.src))];
+  const files = new Map();
+
+  await Promise.all(
+    sources.map(async (src) => {
+      try {
+        // "reload" skips the cached copy the editor loaded without CORS headers
+        const res = await fetch(src, { cache: "reload" });
+        if (!res.ok) throw new Error(`Image request failed: ${res.status}`);
+        const name = new URL(src).pathname.split("/").pop();
+        files.set(src, { name, data: await res.arrayBuffer() });
+      } catch (err) {
+        console.error(err); // this image keeps its online link
+      }
+    })
+  );
+
+  for (const img of images) {
+    const file = files.get(img.attrs.src);
+    if (file) img.attrs.src = `./images/${file.name}`;
+  }
+
+  const base = safeFileName(note.name);
+  const markdown = noteToMarkdown(note, copy);
+
+  if (files.size === 0) {
+    saveFile(new Blob([markdown], { type: "text/markdown;charset=utf-8" }), `${base}.md`);
+  } else {
+    const { default: JSZip } = await import("jszip");
+    const zip = new JSZip();
+    zip.file(`${base}.md`, markdown);
+    for (const file of files.values()) zip.file(`images/${file.name}`, file.data);
+    saveFile(await zip.generateAsync({ type: "blob" }), `${base}.zip`);
+  }
+
+  return sources.length - files.size;
 }
