@@ -3,12 +3,22 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { db } from "./src/prisma/db.ts";
+import crypto from "node:crypto";
+import { sendMail } from "./mail.js";
 
 if (!process.env.JWT_SECRET) {
   throw new Error("JWT_SECRET is missing from server/.env");
 }
 
 const users = db.orm.public.User;
+const emailCodes = db.orm.public.EmailCode;
+// A different secret, so a signup token can never work as a login cookie
+const SIGNUP_SECRET = `${process.env.JWT_SECRET}:signup`;
+
+const cleanEmail = (v) => String(v ?? "").trim().toLowerCase();
+const parseTime = (v) => new Date(v.replace(" ", "T").replace(/\+00$/, "Z")).getTime();
+const hashCode = (code) =>
+  crypto.createHmac("sha256", process.env.JWT_SECRET).update(code).digest("hex");
 const router = Router();
 
 const COOKIE_NAME = "token";
@@ -44,31 +54,103 @@ export async function requireAuth(req, res, next) {
   }
 }
 
-router.post("/signup", async (req, res) => {
-  const email = String(req.body.email ?? "").trim().toLowerCase();
-  const password = String(req.body.password ?? "");
-
+router.post("/signup/start", async (req, res) => {
+  const email = cleanEmail(req.body.email);
   if (!email.includes("@") || email.length > 254) {
     return res.status(400).json({ error: "Enter a valid email" });
   }
+
+  try {
+    const user = await users.where({ email }).first();
+    if (user?.emailVerified) {
+      return res.status(409).json({ error: "That email is already registered" });
+    }
+
+    const old = await emailCodes.where({ email, purpose: "verify" }).first();
+    if (old && Date.now() - parseTime(old.createdAt) < 60_000) {
+      return res.status(429).json({ error: "Wait a minute before asking for a new code" });
+    }
+    if (old) await emailCodes.where({ id: old.id }).delete();
+
+    const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
+    const row = await emailCodes.create({
+      email,
+      purpose: "verify",
+      codeHash: hashCode(code),
+      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      createdAt: new Date().toISOString(),
+    });
+
+    try {
+      await sendMail({
+        to: email,
+        subject: "Your Notes App code",
+        text: `Your code is ${code}. It expires in 10 minutes.`,
+      });
+    } catch (err) {
+      await emailCodes.where({ id: row.id }).delete();
+      throw err;
+    }
+    res.json({ message: "Code sent" });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not send the code" });
+  }
+});
+
+router.post("/signup/verify", async (req, res) => {
+  const email = cleanEmail(req.body.email);
+  const code = String(req.body.code ?? "").trim();
+
+  try {
+    const row = await emailCodes.where({ email, purpose: "verify" }).first();
+    if (!row || parseTime(row.expiresAt) < Date.now() || row.attempts >= 5) {
+      return res.status(400).json({ error: "Code expired. Ask for a new one" });
+    }
+    await emailCodes.where({ id: row.id }).update({ attempts: row.attempts + 1 });
+
+    if (hashCode(code) !== row.codeHash) {
+      return res.status(400).json({ error: "Wrong code" });
+    }
+    await emailCodes.where({ id: row.id }).delete();
+
+    const signupToken = jwt.sign({ email }, SIGNUP_SECRET, { expiresIn: "10m" });
+    res.json({ signupToken });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not check the code" });
+  }
+});
+
+router.post("/signup/complete", async (req, res) => {
+  const password = String(req.body.password ?? "");
   if (password.length < 8 || password.length > 72) {
     return res.status(400).json({ error: "Password must be 8 to 72 characters" });
   }
 
+  let email;
+  try {
+    ({ email } = jwt.verify(String(req.body.signupToken ?? ""), SIGNUP_SECRET));
+  } catch {
+    return res.status(400).json({ error: "Signup expired. Start again" });
+  }
+
   try {
     const existing = await users.where({ email }).first();
-    if (existing) {
+    if (existing?.emailVerified) {
       return res.status(409).json({ error: "That email is already registered" });
     }
 
-    const passwordHash = await bcrypt.hash(password, 12);
-    const user = await users.create({ email, passwordHash });
+    const data = { passwordHash: await bcrypt.hash(password, 12), emailVerified: true };
+    const user = existing
+      ? await users.where({ id: existing.id }).update(data)
+      : await users.create({ email, ...data });
 
     setSession(res, user);
     res.status(201).json(publicUser(user));
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: "Could not sign up" });
+    res.status(500).json({ error: "Could not create the account" });
   }
 });
 
@@ -78,10 +160,13 @@ router.post("/login", async (req, res) => {
 
   try {
     const user = await users.where({ email }).first();
-    const ok = await bcrypt.compare(password, user ? user.passwordHash : DUMMY_HASH);
+        const ok = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
 
-    if (!user || !ok) {
+    if (!user?.passwordHash || !ok) {
       return res.status(401).json({ error: "Invalid email or password" });
+    }
+    if (!user.emailVerified) {
+      return res.status(403).json({ error: "Verify your email first, using Create account" });
     }
 
     setSession(res, user);
