@@ -1,25 +1,39 @@
 // use prisma-8
-
 model User {
-  id           String            @id @default(uuid())
-  email        String            @unique
-  passwordHash String
-  createdAt    TimestamptzString @default(now())
-  nodes        Node[]
+  id             String            @id @default(uuid())
+  email          String            @unique
+  passwordHash   String?
+  emailVerified  Boolean           @default(false)
+  googleId       String?           @unique
+  sessionVersion Int               @default(0)
+  createdAt      TimestamptzString @default(now())
+  nodes          Node[]
+}
+
+model EmailCode {
+  id        String            @id @default(uuid())
+  email     String
+  purpose   String
+  codeHash  String
+  expiresAt TimestamptzString
+  attempts  Int               @default(0)
+  createdAt TimestamptzString @default(now())
+
+  @@unique([email, purpose])
 }
 
 model Node {
-  id        String            @id @default(uuid())
+  id        String                     @id @default(uuid())
   userId    String
-  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
   parentId  String?
-  parent    Node?             @relation("Tree", fields: [parentId], references: [id], onDelete: Cascade)
-  children  Node[]            @relation("Tree")
+  parent    Node?                      @relation("Tree", fields: [parentId], references: [id], onDelete: Cascade)
+  children  Node[]                     @relation("Tree")
   type      String
   name      String
   content   Jsonb?
-  position  Int               @default(0)
-  createdAt TimestamptzString @default(now())
+  position  Int                        @default(0)
+  createdAt TimestamptzString          @default(now())
   updatedAt temporal.updatedAtString()
 
   @@index([userId])
