@@ -758,22 +758,29 @@ function Notes({ user, onLogout }) {
   );
 }
 function AuthScreen({ onAuthed }) {
-  const [mode, setMode] = useState("login");
+  const [step, setStep] = useState("login"); // login, email, code, password
   const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
+  const [signupToken, setSignupToken] = useState("");
+  const [wait, setWait] = useState(0); // seconds until resend unlocks
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function submit(e) {
-    e.preventDefault();
+  useEffect(() => {
+    if (wait <= 0) return;
+    const timer = setTimeout(() => setWait(wait - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [wait]);
+
+  const post = (path, body) =>
+    api(`/auth/${path}`, { method: "POST", body: JSON.stringify(body) });
+
+  async function run(task) {
     setError("");
     setBusy(true);
     try {
-      const user = await api(`/auth/${mode}`, {
-        method: "POST",
-        body: JSON.stringify({ email, password }),
-      });
-      onAuthed(user);
+      await task();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -781,41 +788,109 @@ function AuthScreen({ onAuthed }) {
     }
   }
 
+  async function sendCode() {
+    await post("signup/start", { email });
+    setCode("");
+    setWait(60);
+    setStep("code");
+  }
+
+  const submit = {
+    login: async () => onAuthed(await post("login", { email, password })),
+    email: sendCode,
+    code: async () => {
+      const data = await post("signup/verify", { email, code });
+      setSignupToken(data.signupToken);
+      setPassword("");
+      setStep("password");
+    },
+    password: async () =>
+      onAuthed(await post("signup/complete", { signupToken, password })),
+  }[step];
+
+  function go(next) {
+    setStep(next);
+    setPassword("");
+    setError("");
+  }
+
+  const title = {
+    login: "Log in",
+    email: "Create account",
+    code: "Enter the code",
+    password: "Choose a password",
+  }[step];
+
+  const action = { login: "Log in", email: "Send code", code: "Verify", password: "Create account" }[step];
+
   return (
     <div style={{ maxWidth: 320, margin: "15vh auto", padding: 16 }}>
-      <h2>{mode === "login" ? "Log in" : "Create account"}</h2>
-      <form onSubmit={submit} style={{ display: "grid", gap: 8 }}>
-        <input
-          type="email"
-          placeholder="Email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          autoComplete="email"
-          required
-        />
-        <input
-          type="password"
-          placeholder="Password (8+ characters)"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          autoComplete={mode === "login" ? "current-password" : "new-password"}
-          required
-        />
+      <h2>{title}</h2>
+      {step === "code" && <p>We sent a 6-digit code to {email}.</p>}
+
+      <form
+        key={step}
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(submit);
+        }}
+        style={{ display: "grid", gap: 8 }}
+      >
+        {(step === "login" || step === "email") && (
+          <input
+            type="email"
+            placeholder="Email"
+            autoComplete="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+          />
+        )}
+        {step === "code" && (
+          <input
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            placeholder="6-digit code"
+            maxLength={6}
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+            autoFocus
+            required
+          />
+        )}
+        {(step === "login" || step === "password") && (
+          <input
+            type="password"
+            placeholder="Password (8+ characters)"
+            autoComplete={step === "login" ? "current-password" : "new-password"}
+            minLength={step === "password" ? 8 : undefined}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+          />
+        )}
         <button type="submit" disabled={busy}>
-          {busy ? "Please wait..." : mode === "login" ? "Log in" : "Sign up"}
+          {busy ? "Please wait..." : action}
         </button>
       </form>
+
       {error && <p style={{ color: "crimson" }}>{error}</p>}
+
+      {step === "code" && (
+        <p>
+          <button disabled={busy || wait > 0} onClick={() => run(sendCode)}>
+            {wait > 0 ? `Resend in ${wait}s` : "Resend code"}
+          </button>{" "}
+          <button onClick={() => go("email")}>Change email</button>
+        </p>
+      )}
+
       <p>
-        {mode === "login" ? "New here? " : "Already have an account? "}
-        <button
-          onClick={() => {
-            setMode(mode === "login" ? "signup" : "login");
-            setError("");
-          }}
-        >
-          {mode === "login" ? "Create an account" : "Log in instead"}
-        </button>
+        {step === "login" ? (
+          <button onClick={() => go("email")}>Create an account</button>
+        ) : (
+          <button onClick={() => go("login")}>Back to log in</button>
+        )}
       </p>
     </div>
   );
