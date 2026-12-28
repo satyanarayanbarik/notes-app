@@ -4,7 +4,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { db } from "./src/prisma/db.ts";
 import crypto from "node:crypto";
-import { sendMail } from "./mail.js";
+import { sendMail, sendWelcome } from "./mail.js";
 import { OAuth2Client } from "google-auth-library";
 
 if (!process.env.JWT_SECRET) {
@@ -81,7 +81,6 @@ router.post("/signup/start", async (req, res) => {
       expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
       createdAt: new Date().toISOString(),
     });
-
     try {
       await sendMail({
         to: email,
@@ -148,6 +147,7 @@ router.post("/signup/complete", async (req, res) => {
       : await users.create({ email, ...data });
 
     setSession(res, user);
+    sendWelcome(email);
     res.status(201).json(publicUser(user));
   } catch (err) {
     console.error(err);
@@ -224,6 +224,7 @@ router.post("/google", async (req, res) => {
       const existing = await users.where({ email }).first();
       if (!existing) {
         user = await users.create({ email, googleId, emailVerified: true });
+        sendWelcome(email);
       } else {
         // Google only vouches fully for Gmail and Workspace addresses
         const trusted = email.endsWith("@gmail.com") || Boolean(payload.hd);
@@ -234,6 +235,7 @@ router.post("/google", async (req, res) => {
         if (!existing.emailVerified) {
           data.passwordHash = null;
           data.sessionVersion = existing.sessionVersion + 1;
+          sendWelcome(email);
         }
         user = await users.where({ id: existing.id }).update(data);
       }

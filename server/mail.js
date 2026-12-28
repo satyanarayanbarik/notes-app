@@ -20,3 +20,11 @@ export function sendMail({ to, subject, text }) {
     text,
   });
 }
+// Not awaited, so a mail problem never blocks or slows signup
+export function sendWelcome(to) {
+  sendMail({
+    to,
+    subject: "Welcome to Notes App",
+    text: "Your account is ready. You're now signed in to Notes App.\n\nHappy note-taking!",
+  }).catch((err) => console.error("Welcome email failed:", err));
+}
