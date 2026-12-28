@@ -5,6 +5,7 @@ import jwt from "jsonwebtoken";
 import { db } from "./src/prisma/db.ts";
 import crypto from "node:crypto";
 import { sendMail } from "./mail.js";
+import { OAuth2Client } from "google-auth-library";
 
 if (!process.env.JWT_SECRET) {
   throw new Error("JWT_SECRET is missing from server/.env");
@@ -193,5 +194,56 @@ router.get("/me", requireAuth, async (req, res) => {
     res.status(500).json({ error: "Could not load account" });
   }
 });
+const googleClient = new OAuth2Client();
+const googleClientId = process.env.GOOGLE_CLIENT_ID;
+if (!googleClientId) throw new Error("GOOGLE_CLIENT_ID is missing from server/.env");
 
+router.post("/google", async (req, res) => {
+  let payload;
+  try {
+    const ticket = await googleClient.verifyIdToken({
+      idToken: String(req.body.credential ?? ""),
+      audience: googleClientId,
+    });
+    payload = ticket.getPayload();
+  } catch (err) {
+    console.error(err);
+    return res.status(401).json({ error: "Google sign-in failed" });
+  }
+  if (!payload.email_verified) {
+    return res.status(401).json({ error: "Google hasn't verified this email" });
+  }
+
+  const email = cleanEmail(payload.email);
+  const googleId = payload.sub;
+
+  try {
+    let user = await users.where({ googleId }).first();
+
+    if (!user) {
+      const existing = await users.where({ email }).first();
+      if (!existing) {
+        user = await users.create({ email, googleId, emailVerified: true });
+      } else {
+        // Google only vouches fully for Gmail and Workspace addresses
+        const trusted = email.endsWith("@gmail.com") || Boolean(payload.hd);
+        if (!trusted || existing.googleId) {
+          return res.status(409).json({ error: "This email has an account. Log in with your password" });
+        }
+        const data = { googleId, emailVerified: true };
+        if (!existing.emailVerified) {
+          data.passwordHash = null;
+          data.sessionVersion = existing.sessionVersion + 1;
+        }
+        user = await users.where({ id: existing.id }).update(data);
+      }
+    }
+
+    setSession(res, user);
+    res.json(publicUser(user));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not sign in with Google" });
+  }
+});
 export default router;

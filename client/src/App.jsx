@@ -757,6 +757,41 @@ function Notes({ user, onLogout }) {
     
   );
 }
+function GoogleButton({ onCredential }) {
+  const box = useRef(null);
+  const handler = useRef(onCredential);
+  useEffect(() => {
+    handler.current = onCredential;
+  });
+
+  useEffect(() => {
+    const render = () => {
+      if (!box.current) return;
+      window.google.accounts.id.initialize({
+        client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID,
+        callback: (response) => handler.current(response.credential),
+      });
+      window.google.accounts.id.renderButton(box.current, {
+        theme: "outline",
+        size: "large",
+        width: 320,
+      });
+    };
+    if (window.google?.accounts) return render();
+
+    let script = document.getElementById("google-gsi");
+    if (!script) {
+      script = document.createElement("script");
+      script.id = "google-gsi";
+      script.src = "https://accounts.google.com/gsi/client";
+      document.head.appendChild(script);
+    }
+    script.addEventListener("load", render);
+    return () => script.removeEventListener("load", render);
+  }, []);
+
+  return <div ref={box} style={{ marginTop: 16 }} />;
+}
 function AuthScreen({ onAuthed }) {
   const [step, setStep] = useState("login"); // login, email, code, password
   const [email, setEmail] = useState("");
@@ -875,6 +910,14 @@ function AuthScreen({ onAuthed }) {
       </form>
 
       {error && <p style={{ color: "crimson" }}>{error}</p>}
+
+      {(step === "login" || step === "email") && (
+        <GoogleButton
+          onCredential={(credential) =>
+            run(async () => onAuthed(await post("google", { credential })))
+          }
+        />
+      )}
 
       {step === "code" && (
         <p>
