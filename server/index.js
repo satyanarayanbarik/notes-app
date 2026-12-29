@@ -5,6 +5,7 @@ import cookieParser from "cookie-parser";
 import "dotenv/config";
 import { db } from "./src/prisma/db.ts";
 import authRouter, { requireAuth } from "./auth.js";
+import { rateLimit } from "express-rate-limit";
 
 const app = express();
 app.use(cors({ origin: "http://localhost:5173", credentials: true }));
@@ -17,7 +18,28 @@ app.get("/health", (req, res) => {
   res.json({ status: "ok" });
 });
 
+const limiter = (limit, minutes, extra = {}) =>
+  rateLimit({
+    windowMs: minutes * 60_000,
+    limit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Too many attempts. Try again later" },
+    ...extra,
+  });
+
+// Guessing passwords or codes: only failed tries count
+app.use(
+  ["/auth/login", "/auth/signup/verify", "/auth/signup/complete", "/auth/reset/complete", "/auth/google"],
+  limiter(10, 15, { skipSuccessfulRequests: true })
+);
+// Sending emails
+app.use(["/auth/signup/start", "/auth/reset/start"], limiter(5, 60));
+// Image uploads
+app.use("/uploads", limiter(30, 60));
+
 app.use("/auth", authRouter);
+
 app.use("/uploads", uploadsRouter);
 
 // Everything under /nodes now requires a valid login cookie
