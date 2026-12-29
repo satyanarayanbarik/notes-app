@@ -830,9 +830,19 @@ function AuthScreen({ onAuthed }) {
     setStep("code");
   }
 
+  async function sendReset() {
+    await post("reset/start", { email });
+    setCode("");
+    setPassword("");
+    setWait(60);
+    setStep("reset");
+  }
+
   const submit = {
     login: async () => onAuthed(await post("login", { email, password })),
     email: sendCode,
+    forgot: sendReset,
+    reset: async () => onAuthed(await post("reset/complete", { email, code, password })),
     code: async () => {
       const data = await post("signup/verify", { email, code });
       setSignupToken(data.signupToken);
@@ -854,14 +864,17 @@ function AuthScreen({ onAuthed }) {
     email: "Create account",
     code: "Enter the code",
     password: "Choose a password",
+    forgot: "Forgot password",
+    reset: "Set a new password",
   }[step];
 
-  const action = { login: "Log in", email: "Send code", code: "Verify", password: "Create account" }[step];
+  const action = { login: "Log in", email: "Send code", code: "Verify", password: "Create account",forgot: "Send code",reset: "Reset password" }[step];
 
   return (
     <div style={{ maxWidth: 320, margin: "15vh auto", padding: 16 }}>
       <h2>{title}</h2>
       {step === "code" && <p>We sent a 6-digit code to {email}.</p>}
+      {step === "reset" && <p>If {email} has an account, we sent it a code.</p>}
 
       <form
         key={step}
@@ -871,7 +884,7 @@ function AuthScreen({ onAuthed }) {
         }}
         style={{ display: "grid", gap: 8 }}
       >
-        {(step === "login" || step === "email") && (
+        {(step === "login" || step === "email" || step === "forgot") && (
           <input
             type="email"
             placeholder="Email"
@@ -881,7 +894,7 @@ function AuthScreen({ onAuthed }) {
             required
           />
         )}
-        {step === "code" && (
+        {(step === "code" || step === "reset") && (
           <input
             inputMode="numeric"
             autoComplete="one-time-code"
@@ -893,12 +906,13 @@ function AuthScreen({ onAuthed }) {
             required
           />
         )}
-        {(step === "login" || step === "password") && (
+        {step === "login" && <button onClick={() => go("forgot")}>Forgot password?</button>}
+        {(step === "login" || step === "password"|| step === "reset") && (
           <input
             type="password"
             placeholder="Password (8+ characters)"
             autoComplete={step === "login" ? "current-password" : "new-password"}
-            minLength={step === "password" ? 8 : undefined}
+            minLength={step === "login" ? 8 : undefined}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
@@ -927,6 +941,7 @@ function AuthScreen({ onAuthed }) {
           <button onClick={() => go("email")}>Change email</button>
         </p>
       )}
+      
 
       <p>
         {step === "login" ? (

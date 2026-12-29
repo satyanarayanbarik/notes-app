@@ -34,7 +34,7 @@ const COOKIE_OPTIONS = { ...COOKIE_BASE, maxAge: 7 * 24 * 60 * 60 * 1000 }; // 7
 const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 12);
 
 function setSession(res, user) {
-  const token = jwt.sign({ sub: user.id }, process.env.JWT_SECRET, {
+  const token = jwt.sign({ sub: user.id, v: user.sessionVersion }, process.env.JWT_SECRET, {
     expiresIn: "7d",
   });
   res.cookie(COOKIE_NAME, token, COOKIE_OPTIONS);
@@ -46,12 +46,24 @@ const publicUser = (user) => ({ id: user.id, email: user.email });
 export async function requireAuth(req, res, next) {
   const token = req.cookies?.[COOKIE_NAME];
   if (!token) return res.status(401).json({ error: "Not logged in" });
+
+  let payload;
   try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
-    req.userId = payload.sub;
-    next();
+    payload = jwt.verify(token, process.env.JWT_SECRET);
   } catch {
-    res.status(401).json({ error: "Invalid or expired session" });
+    return res.status(401).json({ error: "Invalid or expired session" });
+  }
+
+  try {
+    const user = await users.where({ id: payload.sub }).first();
+    if (!user || (payload.v ?? 0) !== user.sessionVersion) {
+      return res.status(401).json({ error: "Invalid or expired session" });
+    }
+    req.userId = user.id;
+    next();
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not check your session" });
   }
 }
 
@@ -248,4 +260,77 @@ router.post("/google", async (req, res) => {
     res.status(500).json({ error: "Could not sign in with Google" });
   }
 });
+
+router.post("/reset/start", async (req, res) => {
+  const email = cleanEmail(req.body.email);
+  if (!email.includes("@") || email.length > 254) {
+    return res.status(400).json({ error: "Enter a valid email" });
+  }
+
+  try {
+    const old = await emailCodes.where({ email, purpose: "reset" }).first();
+    if (old && Date.now() - parseTime(old.createdAt) < 60_000) {
+      return res.status(429).json({ error: "Wait a minute before asking for a new code" });
+    }
+    if (old) await emailCodes.where({ id: old.id }).delete();
+
+    // A row is stored for any address, so the replies don't reveal who has an account
+    const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
+    await emailCodes.create({
+      email,
+      purpose: "reset",
+      codeHash: hashCode(code),
+      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      createdAt: new Date().toISOString(),
+    });
+
+    if (await users.where({ email }).first()) {
+      sendMail({
+        to: email,
+        subject: "Reset your Notes App password",
+        text: `Your code is ${code}. It expires in 10 minutes. If you didn't ask for this, ignore this email.`,
+      }).catch((err) => console.error("Reset email failed:", err));
+    }
+    res.json({ message: "If that account exists, a code was sent" });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not send the code" });
+  }
+});
+
+router.post("/reset/complete", async (req, res) => {
+  const email = cleanEmail(req.body.email);
+  const code = String(req.body.code ?? "").trim();
+  const password = String(req.body.password ?? "");
+  if (password.length < 8 || password.length > 72) {
+    return res.status(400).json({ error: "Password must be 8 to 72 characters" });
+  }
+
+  try {
+    const row = await emailCodes.where({ email, purpose: "reset" }).first();
+    if (!row || parseTime(row.expiresAt) < Date.now() || row.attempts >= 5) {
+      return res.status(400).json({ error: "Code expired. Ask for a new one" });
+    }
+    await emailCodes.where({ id: row.id }).update({ attempts: row.attempts + 1 });
+    if (hashCode(code) !== row.codeHash) {
+      return res.status(400).json({ error: "Wrong code" });
+    }
+    await emailCodes.where({ id: row.id }).delete();
+
+    const existing = await users.where({ email }).first();
+    if (!existing) return res.status(400).json({ error: "Code expired. Ask for a new one" });
+
+    const user = await users.where({ id: existing.id }).update({
+      passwordHash: await bcrypt.hash(password, 12),
+      emailVerified: true,
+      sessionVersion: existing.sessionVersion + 1,
+    });
+    setSession(res, user);
+    res.json(publicUser(user));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not reset the password" });
+  }
+});
+
 export default router;
